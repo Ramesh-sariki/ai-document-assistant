@@ -24,10 +24,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-slate-50 text-slate-900 font-sans">
-        <div className="min-h-screen flex flex-col md:flex-row">
+      <body className="min-h-full bg-slate-50 text-slate-900 font-sans md:h-dvh md:overflow-hidden">
+        <div className="flex min-h-dvh flex-col md:h-dvh md:flex-row md:overflow-hidden">
           <Sidebar />
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+          <main className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden">
             {children}
           </main>
         </div>
