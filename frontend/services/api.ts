@@ -1,4 +1,4 @@
-import { DocumentItem, Conversation, ChatMessage } from "@/types";
+import { DocumentItem, Conversation, ChatMessage, SourceCitation } from "@/types";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
@@ -70,7 +70,34 @@ let mockConversations: Conversation[] = [
   },
 ];
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const delay = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+export interface IngestionProgress {
+  document: DocumentItem;
+  stageLabel: string;
+  progressPercent: number;
+}
+
+export type StreamChunkEvent =
+  | { type: "session"; conversation: Conversation; assistantMessageId: number }
+  | { type: "token"; token: string; fullText: string }
+  | { type: "sources"; sources: SourceCitation[] }
+  | { type: "done"; conversation: Conversation; aborted?: boolean };
 
 export async function checkBackendHealth(): Promise<{ status: string; ollama_status: string }> {
   try {
@@ -93,18 +120,83 @@ export async function getDocumentById(id: number): Promise<DocumentItem | null> 
 }
 
 export async function uploadMockDocument(file: File): Promise<DocumentItem> {
-  await delay(800);
-  const newDoc: DocumentItem = {
-    id: mockDocuments.length > 0 ? Math.max(...mockDocuments.map((d) => d.id)) + 1 : 1,
+  return uploadDocumentWithStages(file);
+}
+
+export async function uploadDocumentWithStages(
+  file: File,
+  onProgress?: (progress: IngestionProgress) => void
+): Promise<DocumentItem> {
+  const newId = mockDocuments.length > 0 ? Math.max(...mockDocuments.map((d) => d.id)) + 1 : 1;
+  const estimatedPages = Math.max(1, Math.floor(file.size / 25000));
+  const estimatedChunks = Math.max(4, Math.floor(file.size / 6000));
+
+  // Stage 1: uploaded
+  let currentDoc: DocumentItem = {
+    id: newId,
     filename: file.name,
     file_size: file.size,
-    page_count: Math.max(1, Math.floor(file.size / 25000)),
-    chunk_count: Math.max(4, Math.floor(file.size / 6000)),
-    status: "completed",
+    page_count: 0,
+    chunk_count: 0,
+    status: "uploaded",
     created_at: new Date().toISOString(),
   };
-  mockDocuments = [newDoc, ...mockDocuments];
-  return newDoc;
+  mockDocuments = [currentDoc, ...mockDocuments];
+  onProgress?.({
+    document: currentDoc,
+    stageLabel: "Validating & saving PDF...",
+    progressPercent: 20,
+  });
+  await delay(450);
+
+  // Stage 2: processing — Extracting text
+  currentDoc = {
+    ...currentDoc,
+    status: "processing",
+    page_count: estimatedPages,
+  };
+  mockDocuments = mockDocuments.map((d) => (d.id === newId ? currentDoc : d));
+  onProgress?.({
+    document: currentDoc,
+    stageLabel: `Extracting text (${estimatedPages} pages)...`,
+    progressPercent: 50,
+  });
+  await delay(650);
+
+  // Stage 3: processing — Chunking & Generating Embeddings
+  currentDoc = {
+    ...currentDoc,
+    chunk_count: estimatedChunks,
+  };
+  mockDocuments = mockDocuments.map((d) => (d.id === newId ? currentDoc : d));
+  onProgress?.({
+    document: currentDoc,
+    stageLabel: "Generating embeddings (all-MiniLM-L6-v2)...",
+    progressPercent: 75,
+  });
+  await delay(650);
+
+  // Stage 4: processing — Indexing Vectors
+  onProgress?.({
+    document: currentDoc,
+    stageLabel: `Indexing ${estimatedChunks} vectors in ChromaDB...`,
+    progressPercent: 90,
+  });
+  await delay(500);
+
+  // Stage 5: completed
+  currentDoc = {
+    ...currentDoc,
+    status: "completed",
+  };
+  mockDocuments = mockDocuments.map((d) => (d.id === newId ? currentDoc : d));
+  onProgress?.({
+    document: currentDoc,
+    stageLabel: "Completed",
+    progressPercent: 100,
+  });
+
+  return currentDoc;
 }
 
 export async function deleteDocument(id: number): Promise<void> {
@@ -117,17 +209,82 @@ export async function getConversations(): Promise<Conversation[]> {
   return [...mockConversations];
 }
 
-export async function askMockQuestion(
-  question: string,
-  documentId: number | null,
-  conversationId: number | null
-): Promise<{ conversation: Conversation }> {
-  await delay(900);
+export async function deleteConversation(id: number): Promise<void> {
+  await delay(200);
+  mockConversations = mockConversations.filter((conv) => conv.id !== id);
+}
 
+function buildMockAnswerAndSources(
+  question: string,
+  documentId: number | null
+): { answer: string; sources: SourceCitation[] } {
+  const completedDocs = mockDocuments.filter((d) => d.status === "completed");
   const targetDoc =
-    mockDocuments.find((d) => d.id === documentId) ||
-    mockDocuments.find((d) => d.status === "completed") ||
-    mockDocuments[0];
+    completedDocs.find((d) => d.id === documentId) || completedDocs[0] || mockDocuments[0];
+
+  if (!targetDoc) {
+    return {
+      answer:
+        "I could not find any uploaded documents to search. Please upload a completed PDF in the Documents tab first.",
+      sources: [],
+    };
+  }
+
+  const normalized = question.toLowerCase();
+
+  // Rule 3 of RAG prompt: clearly state when info is not found in documents
+  if (
+    normalized.includes("parking") ||
+    normalized.includes("stock price") ||
+    normalized.includes("weather")
+  ) {
+    return {
+      answer:
+        "I could not find information addressing that topic in the uploaded document context.",
+      sources: [],
+    };
+  }
+
+  if (normalized.includes("maternity")) {
+    return {
+      answer: `Based on **${targetDoc.filename}**, maternity leave is covered under Section 4.3 (Parental & Family Leave). Eligible full-time employees receive 16 weeks of fully paid maternity leave, with an option to extend up to 8 additional weeks of unpaid job-protected leave.`,
+      sources: [
+        {
+          document_id: targetDoc.id,
+          filename: targetDoc.filename,
+          page_number: Math.min(31, targetDoc.page_count || 1),
+          excerpt:
+            "Section 4.3 Maternity Leave: Full-time employees are eligible for 16 weeks of paid maternity leave following 6 months of continuous service...",
+        },
+      ],
+    };
+  }
+
+  return {
+    answer: `Based on **${targetDoc.filename}**, here are the key details addressing "${question}":\n\n1. All policy guidelines apply to full-time and eligible contract staff unless explicitly noted.\n2. Requests and approvals are tracked through the internal HR portal with manager sign-off.\n3. Refer to the cited passage below for the exact section wording and page reference.`,
+    sources: [
+      {
+        document_id: targetDoc.id,
+        filename: targetDoc.filename,
+        page_number: Math.min(8, targetDoc.page_count || 1),
+        excerpt: `Relevant extracted passage from ${targetDoc.filename} matching "${question.slice(0, 50)}"...`,
+      },
+    ],
+  };
+}
+
+/**
+ * Async generator that streams tokens every ~20ms and supports AbortSignal.
+ * In Phase 6/7, swap the internal simulation loop for fetch() + ReadableStream
+ * against FastAPI's streaming endpoint without changing any UI components.
+ */
+export async function* streamMockQuestion(params: {
+  question: string;
+  documentId: number | null;
+  conversationId: number | null;
+  signal?: AbortSignal;
+}): AsyncGenerator<StreamChunkEvent, void, unknown> {
+  const { question, documentId, conversationId, signal } = params;
 
   const userMsg: ChatMessage = {
     id: Date.now(),
@@ -136,40 +293,104 @@ export async function askMockQuestion(
     created_at: new Date().toISOString(),
   };
 
-  const assistantMsg: ChatMessage = targetDoc
-    ? {
-        id: Date.now() + 1,
-        role: "assistant",
-        content: `[Mock RAG Response] Based on "${targetDoc.filename}", here is the relevant section addressing your question: "${question}". (Real Qwen2.5 3B answers will connect in Phase 6.)`,
-        sources: [
-          {
-            document_id: targetDoc.id,
-            filename: targetDoc.filename,
-            page_number: Math.min(5, targetDoc.page_count),
-            excerpt: `Relevant extracted passage from ${targetDoc.filename} matching "${question.slice(0, 45)}..."`,
-          },
-        ],
-        created_at: new Date().toISOString(),
-      }
-    : {
-        id: Date.now() + 1,
-        role: "assistant",
-        content: "I could not find any uploaded documents to search. Please upload a PDF first.",
-        created_at: new Date().toISOString(),
-      };
+  const assistantMessageId = Date.now() + 1;
+  const placeholderAssistantMsg: ChatMessage = {
+    id: assistantMessageId,
+    role: "assistant",
+    content: "",
+    created_at: new Date().toISOString(),
+  };
 
+  // Create or append to conversation immediately so UI renders user prompt + streaming bubble
   let conv = mockConversations.find((c) => c.id === conversationId);
   if (conv) {
-    conv.messages = [...conv.messages, userMsg, assistantMsg];
+    conv = {
+      ...conv,
+      messages: [...conv.messages, userMsg, placeholderAssistantMsg],
+    };
+    mockConversations = mockConversations.map((c) => (c.id === conv!.id ? conv! : c));
   } else {
     conv = {
       id: mockConversations.length > 0 ? Math.max(...mockConversations.map((c) => c.id)) + 1 : 1,
       title: question.slice(0, 42) + (question.length > 42 ? "..." : ""),
       created_at: new Date().toISOString(),
-      messages: [userMsg, assistantMsg],
+      messages: [userMsg, placeholderAssistantMsg],
     };
     mockConversations = [conv, ...mockConversations];
   }
 
-  return { conversation: { ...conv } };
+  yield { type: "session", conversation: { ...conv }, assistantMessageId };
+
+  // Simulate vector embedding + ChromaDB retrieval latency
+  await delay(300, signal);
+
+  const { answer, sources } = buildMockAnswerAndSources(question, documentId);
+
+  // Split into word/whitespace tokens so spacing and newlines stream naturally
+  const tokens = answer.match(/\S+|\s+/g) ?? [answer];
+  let accumulated = "";
+  let wasAborted = false;
+
+  try {
+    for (const token of tokens) {
+      await delay(20, signal);
+      accumulated += token;
+
+      conv = {
+        ...conv,
+        messages: conv.messages.map((m) =>
+          m.id === assistantMessageId ? { ...m, content: accumulated } : m
+        ),
+      };
+      mockConversations = mockConversations.map((c) => (c.id === conv!.id ? conv! : c));
+
+      yield { type: "token", token, fullText: accumulated };
+    }
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") {
+      wasAborted = true;
+    } else {
+      throw err;
+    }
+  }
+
+  // Attach verified source citations once generation completes (or if partial text was generated)
+  const finalSources = !wasAborted && sources.length > 0 ? sources : undefined;
+  conv = {
+    ...conv,
+    messages: conv.messages.map((m) =>
+      m.id === assistantMessageId
+        ? {
+            ...m,
+            content: accumulated || "Generation stopped.",
+            sources: finalSources,
+          }
+        : m
+    ),
+  };
+  mockConversations = mockConversations.map((c) => (c.id === conv!.id ? conv! : c));
+
+  if (finalSources) {
+    yield { type: "sources", sources: finalSources };
+  }
+
+  yield { type: "done", conversation: { ...conv }, aborted: wasAborted };
+}
+
+/**
+ * Backwards-compatible wrapper around streamMockQuestion so existing callers
+ * continue compiling until app/chat/page.tsx switches to streaming in Task 8.
+ */
+export async function askMockQuestion(
+  question: string,
+  documentId: number | null,
+  conversationId: number | null
+): Promise<{ conversation: Conversation }> {
+  let latestConversation: Conversation | null = null;
+  for await (const event of streamMockQuestion({ question, documentId, conversationId })) {
+    if (event.type === "session" || event.type === "done") {
+      latestConversation = event.conversation;
+    }
+  }
+  return { conversation: latestConversation! };
 }

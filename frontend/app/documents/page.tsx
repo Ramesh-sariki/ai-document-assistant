@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { DocumentItem } from "@/types";
-import { getDocuments, uploadMockDocument, deleteDocument } from "@/services/api";
+import { getDocuments, deleteDocument } from "@/services/api";
 import PdfUploadZone from "@/components/documents/PdfUploadZone";
 import DocumentTable from "@/components/documents/DocumentTable";
 
@@ -11,15 +11,19 @@ export default function DocumentsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    getDocuments().then((docs) => {
-      setDocuments(docs);
+    getDocuments().then((data) => {
+      setDocuments(data);
       setLoading(false);
     });
   }, []);
 
-  const handleUpload = async (file: File) => {
-    const created = await uploadMockDocument(file);
-    setDocuments((prev) => [created, ...prev]);
+  const handleDocumentUpdated = (updatedDoc: DocumentItem) => {
+    setDocuments((prev) => {
+      const exists = prev.some((d) => d.id === updatedDoc.id);
+      return exists
+        ? prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d))
+        : [updatedDoc, ...prev];
+    });
   };
 
   const handleDelete = async (id: number) => {
@@ -28,21 +32,23 @@ export default function DocumentsPage() {
   };
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Documents</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Upload, inspect, and manage your local PDF knowledge base.
-        </p>
+    <div className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Documents</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Upload PDF files to extract text, generate embeddings, and enable local Q&amp;A.
+          </p>
+        </div>
+
+        <PdfUploadZone onDocumentUpdated={handleDocumentUpdated} />
+
+        <DocumentTable
+          documents={documents}
+          isLoading={loading}
+          onDelete={handleDelete}
+        />
       </div>
-
-      <PdfUploadZone onUpload={handleUpload} />
-
-      {loading ? (
-        <div className="text-center py-8 text-sm text-slate-500">Loading documents...</div>
-      ) : (
-        <DocumentTable documents={documents} onDelete={handleDelete} />
-      )}
     </div>
   );
 }
