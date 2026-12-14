@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
-from app.api import health
+from app.api import health, documents
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -9,7 +9,6 @@ app = FastAPI(
     description="Local Retrieval-Augmented Generation (RAG) Document Assistant API",
 )
 
-# Configure CORS so the Next.js frontend can communicate with FastAPI
 origins = [origin.strip() for origin in settings.ALLOWED_ORIGINS.split(",")]
 
 app.add_middleware(
@@ -20,10 +19,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Register API routers
+# Register API routers (Task 1)
 app.include_router(health.router, prefix=settings.API_V1_PREFIX, tags=["Health"])
+app.include_router(
+    documents.router,
+    prefix=f"{settings.API_V1_PREFIX}/documents",
+    tags=["Documents"],
+)
 
 
 @app.get("/")
 async def root():
-    return {"message": f"Welcome to {settings.APP_NAME} API. Visit /docs for Swagger UI."}
+    return {
+        "message": f"Welcome to {settings.APP_NAME} API. Visit /docs for Swagger UI."
+    }
