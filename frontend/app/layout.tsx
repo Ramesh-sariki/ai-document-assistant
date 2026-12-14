@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Document Assistant — Chat with Your PDFs",
+  title: "DocuMind AI Assistant — Chat with Your PDFs",
   description: "Local Retrieval-Augmented Generation (RAG) Document Assistant",
 };
 
