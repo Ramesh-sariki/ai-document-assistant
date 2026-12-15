@@ -1,8 +1,10 @@
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from typing import List
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy.orm import Session
 from app.core.exceptions import UnreadablePDFError
+from app.database.connection import get_db
+from app.database.models import Document
 from app.schemas.document import (
     DocumentResponse,
     DocumentStatusResponse,
@@ -18,72 +20,65 @@ from app.utils.file_validation import (
 
 router = APIRouter()
 
-# Temporary Phase 3 in-memory store (replaced by SQLite + SQLAlchemy in Phase 4)
-_documents_store: Dict[int, dict] = {}
-_next_doc_id = 1
-
 
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
     """
-    Tasks 3-11: Validate PDF, save locally, extract page text, chunk text, and track status.
+    Validate PDF, save locally, extract & chunk text, and persist metadata in SQLite.
     """
-    global _next_doc_id
-
-    # 1. Validate extension, size, and %PDF- magic bytes
     clean_filename, file_bytes = await validate_and_read_pdf(file)
-
-    # 2. Generate safe UUID filename and write to storage/uploads/
     safe_filename = generate_safe_storage_filename()
     saved_path = save_pdf_locally(file_bytes, safe_filename)
 
-    doc_id = _next_doc_id
-    _next_doc_id += 1
-
-    # Stage 1: status = "uploaded"
-    doc_record = {
-        "id": doc_id,
-        "filename": clean_filename,
-        "stored_filename": safe_filename,
-        "file_path": str(saved_path),
-        "file_size": len(file_bytes),
-        "page_count": 0,
-        "chunk_count": 0,
-        "status": "uploaded",
-        "error_message": None,
-        "created_at": datetime.now(timezone.utc),
-        "chunks": [],
-    }
-    _documents_store[doc_id] = doc_record
+    # Stage 1: Insert initial DB record with status = "uploaded"
+    db_doc = Document(
+        filename=clean_filename,
+        stored_filename=safe_filename,
+        file_path=str(saved_path),
+        file_size=len(file_bytes),
+        page_count=0,
+        chunk_count=0,
+        status="uploaded",
+        error_message=None,
+    )
+    db.add(db_doc)
+    db.commit()
+    db.refresh(db_doc)
 
     try:
-        # Stage 2: status = "processing"
-        doc_record["status"] = "processing"
+        # Stage 2: Update status to "processing" during extraction & chunking
+        db_doc.status = "processing"
+        db.commit()
 
         total_pages, extracted_pages = extract_pages_from_pdf(saved_path)
         chunks = chunk_extracted_pages(extracted_pages)
 
-        # Stage 3: status = "completed"
-        doc_record["page_count"] = total_pages
-        doc_record["chunk_count"] = len(chunks)
-        doc_record["chunks"] = chunks
-        doc_record["status"] = "completed"
+        # Stage 3: Save extracted counts and mark "completed"
+        db_doc.page_count = total_pages
+        db_doc.chunk_count = len(chunks)
+        db_doc.status = "completed"
+        db.commit()
+        db.refresh(db_doc)
 
     except UnreadablePDFError as exc:
-        # Stage 3 (Error): status = "failed" and remove unusable file from disk
-        doc_record["status"] = "failed"
-        doc_record["error_message"] = exc.detail
+        db_doc.status = "failed"
+        db_doc.error_message = exc.detail
+        db.commit()
         if saved_path.exists():
             saved_path.unlink(missing_ok=True)
         raise exc
 
     except Exception as exc:
-        doc_record["status"] = "failed"
-        doc_record["error_message"] = "Unexpected error while processing PDF."
+        db_doc.status = "failed"
+        db_doc.error_message = "Unexpected error while processing PDF."
+        db.commit()
         if saved_path.exists():
             saved_path.unlink(missing_ok=True)
         raise HTTPException(
@@ -92,48 +87,62 @@ async def upload_document(file: UploadFile = File(...)):
         ) from exc
 
     return DocumentUploadResponse(
-        **doc_record,
+        id=db_doc.id,
+        filename=db_doc.filename,
+        file_size=db_doc.file_size,
+        page_count=db_doc.page_count,
+        chunk_count=db_doc.chunk_count,
+        status=db_doc.status,
+        error_message=db_doc.error_message,
+        created_at=db_doc.created_at,
         message=f"Successfully processed '{clean_filename}' ({total_pages} pages into {len(chunks)} chunks).",
         sample_chunks=chunks[:3],
     )
 
 
 @router.get("", response_model=List[DocumentResponse])
-async def list_documents():
-    """Return all uploaded documents (newest first)."""
-    docs = sorted(
-        _documents_store.values(),
-        key=lambda d: d["created_at"],
-        reverse=True,
-    )
-    return [DocumentResponse(**doc) for doc in docs]
+async def list_documents(db: Session = Depends(get_db)):
+    """Return all uploaded documents from SQLite ordered newest first."""
+    return db.query(Document).order_by(Document.created_at.desc()).all()
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
-async def get_document(document_id: int):
-    """Return metadata for a single document."""
-    doc = _documents_store.get(document_id)
+async def get_document(document_id: int, db: Session = Depends(get_db)):
+    """Return metadata for a single document from SQLite."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
-    return DocumentResponse(**doc)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+    return doc
 
 
 @router.get("/{document_id}/status", response_model=DocumentStatusResponse)
-async def get_document_status(document_id: int):
-    """Task 11: Return processing status for a specific document."""
-    doc = _documents_store.get(document_id)
+async def get_document_status(document_id: int, db: Session = Depends(get_db)):
+    """Return processing status for a specific document from SQLite."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
-    return DocumentStatusResponse(**doc)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+    return doc
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_document(document_id: int):
-    """Delete a document record and its local PDF file."""
-    doc = _documents_store.pop(document_id, None)
+async def delete_document(document_id: int, db: Session = Depends(get_db)):
+    """P4-T10: Delete document record from SQLite and remove its local PDF file."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
 
-    file_path = Path(doc["file_path"])
+    file_path = Path(doc.file_path)
+    db.delete(doc)
+    db.commit()
+
     if file_path.exists():
         file_path.unlink(missing_ok=True)
