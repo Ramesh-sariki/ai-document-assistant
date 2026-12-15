@@ -10,17 +10,20 @@ class Settings(BaseSettings):
     APP_VERSION: str = "1.0.0"
     API_V1_PREFIX: str = "/api/v1"
 
-    # Local LLM & Storage
+    # Local LLM & CORS
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:3b"
     ALLOWED_ORIGINS: str = "http://localhost:3000"
 
-    # File Upload & Storage Settings
+    # File Upload & Storage Settings (Phase 3)
     UPLOAD_DIR: str = str(BASE_DIR / "storage" / "uploads")
     CHROMA_DIR: str = str(BASE_DIR / "storage" / "chroma")
     MAX_UPLOAD_SIZE_MB: int = 50
 
-    # Chunking Settings (Section 6.2 of Architecture Spec)
+    # Database Settings (Phase 4 - P4-T01)
+    DATABASE_URL: str = f"sqlite:///{(BASE_DIR / 'storage' / 'app.db').as_posix()}"
+
+    # Chunking Settings (Phase 3)
     CHUNK_SIZE: int = 800
     CHUNK_OVERLAP: int = 150
 

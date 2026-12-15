@@ -1,8 +1,8 @@
 from datetime import datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-# Task 11: Allowed document lifecycle statuses (Section 5.1)
+# Allowed document lifecycle statuses (Section 5.1)
 DocumentStatus = Literal["uploaded", "processing", "completed", "failed"]
 
 
@@ -14,6 +14,8 @@ class TextChunk(BaseModel):
 
 
 class DocumentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     filename: str
     file_size: int
@@ -28,11 +30,13 @@ class DocumentUploadResponse(DocumentResponse):
     message: str
     sample_chunks: List[TextChunk] = Field(
         default_factory=list,
-        description="Preview of the first few extracted chunks for Phase 3 verification",
+        description="Preview of the first few extracted chunks for verification",
     )
 
 
 class DocumentStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     filename: str
     status: DocumentStatus
