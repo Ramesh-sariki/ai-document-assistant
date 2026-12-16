@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     APP_VERSION: str = "1.0.0"
     API_V1_PREFIX: str = "/api/v1"
 
-    # Local LLM & CORS
+    # Local LLM & CORS (Phase 1)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:3b"
     ALLOWED_ORIGINS: str = "http://localhost:3000"
@@ -20,12 +20,16 @@ class Settings(BaseSettings):
     CHROMA_DIR: str = str(BASE_DIR / "storage" / "chroma")
     MAX_UPLOAD_SIZE_MB: int = 50
 
-    # Database Settings (Phase 4 - P4-T01)
+    # Database Settings (Phase 4)
     DATABASE_URL: str = f"sqlite:///{(BASE_DIR / 'storage' / 'app.db').as_posix()}"
 
     # Chunking Settings (Phase 3)
     CHUNK_SIZE: int = 800
     CHUNK_OVERLAP: int = 150
+
+    # Local Embedding & Vector DB Settings (Phase 5 - P5-T01 & P5-T05)
+    EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    CHROMA_COLLECTION_NAME: str = "document_chunks"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
