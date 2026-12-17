@@ -1,15 +1,16 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
 from app.core.config import settings
-from app.api import health, documents
+from app.api import health, documents, chat
 from app.database.connection import Base, engine
 from app.database import models  # noqa: F401 — ensures models register with Base.metadata
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # P4-T06: Create SQLite database and tables automatically on startup
+    # Initialize SQLite tables on application startup
     Base.metadata.create_all(bind=engine)
     yield
 
@@ -38,6 +39,11 @@ app.include_router(
     documents.router,
     prefix=f"{settings.API_V1_PREFIX}/documents",
     tags=["Documents"],
+)
+app.include_router(
+    chat.router,
+    prefix=f"{settings.API_V1_PREFIX}/chat",
+    tags=["Chat"],
 )
 
 

@@ -27,9 +27,13 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 800
     CHUNK_OVERLAP: int = 150
 
-    # Local Embedding & Vector DB Settings (Phase 5 - P5-T01 & P5-T05)
+    # Local Embedding & Vector DB Settings (Phase 5)
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
     CHROMA_COLLECTION_NAME: str = "document_chunks"
+
+    # RAG Retrieval Settings (Phase 6 - P6-T01)
+    RAG_TOP_K: int = 5
+    RAG_MIN_SCORE: float = 0.25
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
